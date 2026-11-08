@@ -180,6 +180,10 @@ export async function computeMeter(watch, settings, now = new Date()) {
       calendarError: state.holidayError,
     },
     part,
+    // pass the not-yet-booked delta through, so the panel knows these numbers are not cold ledger data
+    pendingTokens: Number(watch?.pendingTokens) || 0,
+    lagSec: watch?.lagSec === undefined ? null : watch.lagSec,
+    liveAt: watch?.liveAt || null,
     costCny: costCny === null ? null : Math.round(costCny * 100) / 100,
     prices: {
       model: prices.model,
@@ -192,4 +196,50 @@ export async function computeMeter(watch, settings, now = new Date()) {
     note: part ? null : '今天还没有分类用量（明天起会累积）',
     error: state.lastError,
   }
+}
+
+// ── 实时预估（2026-11-02 加）────────────────────────────────────────────
+// 问题：token-watch 每小时才跑一次，面板 20 秒轮询读的是同一份文件，
+//   于是就出现「过了几十轮，数字还是一动不动」。
+// 做法：面板自己扫一遍当前累计值，跟 watch.seen（上次记账时的快照）比，
+//   把「还没入账的增量」加在返回值上。**只读，不写 STATE_FILE**——
+//   记账仍然只有 token-watch 一个写者，避免两个写者互相覆盖。
+//
+// 代价：每次请求要读 ~20 个会话 json（每个几 KB–2MB）。加 5 秒缓存，
+//   轮询频率 20 秒，实际最多每 5 秒读一次盘。
+let liveCache = { at: 0, value: null }
+
+export function liveWatch(watch, spendOf, scan, cfg, ttlMs = 5000) {
+  const now = Date.now()
+  if (liveCache.value && now - liveCache.at < ttlMs) return liveCache.value
+
+  const base = watch || {}
+  const state = {
+    ...base,
+    dayTokens: Number(base.dayTokens) || 0,
+    dayPart: { ...(base.dayPart || { uncachedInput: 0, cacheRead: 0, output: 0, cacheWrite: 0 }) },
+  }
+  const seen = base.seen || {}
+  let pending = 0
+  try {
+    const current = scan()
+    for (const [name, cur] of current) {
+      const prev = seen[name]
+      const delta = prev ? Math.max(0, spendOf(cur, cfg) - spendOf(prev, cfg)) : spendOf(cur, cfg)
+      if (delta > 0) pending += delta
+      for (const key of ['uncachedInput', 'cacheRead', 'output', 'cacheWrite']) {
+        const before = prev ? Number(prev[key]) || 0 : 0
+        const added = Math.max(0, (Number(cur[key]) || 0) - before)
+        if (added > 0) state.dayPart[key] = (Number(state.dayPart[key]) || 0) + added
+      }
+    }
+  } catch {
+    // 扫不动就退回账本里的数，别让面板整块挂掉
+  }
+  state.dayTokens += pending
+  state.pendingTokens = pending
+  state.liveAt = new Date().toISOString()
+  state.lagSec = base.updatedAt ? Math.max(0, Math.round((now - Date.parse(base.updatedAt)) / 1000)) : null
+  liveCache = { at: now, value: state }
+  return state
 }

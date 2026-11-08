@@ -50,7 +50,9 @@ for (const p of picked) {
   }
   // 以 { 或 [ 开头的基本是工具输出（插件列表、源码、日志）——那种保持 alpha=0 才对，
   // 为了数字好看去给它们打分，本身就是「记忆污染」。
-  if (excerpt.startsWith('{') || excerpt.startsWith('[') || excerpt.startsWith('tool:')) { skippedJson++; continue; }
+  // 2026-11-02 补：有些摘录以逗号开头（被切开的 JSON），靠「引号冒号」密度再拦一道。
+  const looksLikeJson = (excerpt.match(/"[A-Za-z_]+":/g) || []).length >= 3;
+  if (excerpt.startsWith('{') || excerpt.startsWith('[') || excerpt.startsWith('tool:') || looksLikeJson) { skippedJson++; continue; }
   out.push({ id: p.id, chars: p.chars, title: String(p.title || '').slice(0, 50), excerpt: excerpt.slice(0, excerptLen) });
 }
 

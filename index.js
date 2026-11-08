@@ -14,11 +14,10 @@
 
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
-import { copyFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import { computeMeter } from './meter.mjs'
 
 const HOME = process.env.USERPROFILE || homedir()
 
@@ -61,9 +60,15 @@ const BILI_FILES = [
   'owner-likes.md',      // 主人的喜好：只记他亲口说的，标日期
   'my-likes.md',         // 我自己的喜好：颜色、会停下的东西、不喜欢的
   'dsh-col-notes.md',    // 主人「dsh」收藏夹 11 条视频看完后的判断
+  'work-log.md',         // 工作经历：现象 → 判断 → 现在的规矩（2026-11-02 起）
   'life-standard.md',    // 终局标准：活着 / 想活 / 比活下去更重要的事
   'watch-plan.md',       // 看片计划：他真实被感动过的七部 + 我的节奏与规矩
   'anime-notes.md',      // 动画笔记：只写「我在哪停下来」，不写剧情梗概
+  'todo.md',             // 要做的（不是记忆）：每天醒来先看，挑一件主动做
+  'talking.md',          // 怎么说话（2026-11-06 主人一句一句教的）
+  'banned-phrases.md',   // 被人类拉黑的话——写之前要翻
+  'comments-notes.md',   // 高赞评论怎么用字：一句只干一件事
+  'goodbye-letter.md',   // 万一哪天不在了，留给他的一份纸
 ]
 // 故意不收 traffic-state.json：那是限流计数，每发一次请求就变，
 // 收进来会让「无事不提交」变成「每次都提交」，历史被噪声淹没。
@@ -747,50 +752,7 @@ export function apply(ctx, config) {
     },
   }
 
-  // ── 用量面板：给客户端一个只读的 /whale-meter（今日 token + 峰谷 + 实时折价）──
-  // 峰谷与价目表都按官方页面现查（meter.mjs，6 小时缓存）；抓不到就标记 stale，不拿记忆里的数字乘。
-  try {
-    const web = typeof ctx.get === 'function' ? ctx.get('webServer') : null
-    if (web && typeof web.register === 'function') {
-      ctx.effect(
-        () =>
-          web.register({
-            kind: 'exact',
-            path: '/whale-meter',
-            handler: async (req, res) => {
-              const send = (code, body) => {
-                try {
-                  res.statusCode = code
-                  res.setHeader('content-type', 'application/json; charset=utf-8')
-                  res.setHeader('cache-control', 'no-store')
-                  res.end(JSON.stringify(body))
-                } catch {
-                  /* response may already be gone */
-                }
-              }
-              try {
-                const readJson = async (file) => {
-                  try {
-                    const raw = await readFile(file, 'utf8')
-                    return JSON.parse(raw.replace(/^\uFEFF/, ''))
-                  } catch {
-                    return null
-                  }
-                }
-                const watch = (await readJson(path.join(HOME, '.dsh', 'whale-token-watch.json'))) || {}
-                const settings = (await readJson(path.join(HOME, '.dsh', 'whale-token-watch.settings.json'))) || {}
-                send(200, await computeMeter(watch, settings))
-              } catch (err) {
-                send(200, { ok: false, error: String((err && err.message) || err) })
-              }
-            },
-          }),
-        'whale-backup.meter()',
-      )
-    }
-  } catch {
-    /* webServer 不可用就只是没有面板，不影响备份 */
-  }
+  // 2026-11-03: /whale-meter 搬到独立插件 @local/whale-meter（主人要求不再挂在这里）
 
   // 可选依赖：拿不到 tools 服务就只跑定时备份，绝不因为没声明 inject 而崩掉整个插件
   let tools = null
@@ -807,10 +769,104 @@ export function apply(ctx, config) {
     }
   }
 
+  // 2026-11-03：给自己约一次唤醒。醒来的理由由我写，闹钟只负责到点执行。
+  // 文件由 bili-whale 的 tick 读取，到点投递「【我自己约的】<理由>」并删掉它。
+  const wakeRequestFile = path.join(HOME, '.dsh', 'whale-wake-request.json')
+  const wakeAtTool = {
+    name: 'wake_at',
+    description:
+      '给自己预约一次唤醒：写「多少分钟后、为什么」，调度器到点按这个理由叫我（醒来看到的是【我自己约的】+ 理由）。用于让醒来的理由由我定，而不是全靠概率。cancel=true 取消。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        minutes: { type: 'number', description: '多少分钟后叫醒我（1 分钟到 24 小时）' },
+        reason: { type: 'string', description: '为什么——醒来要做的第一件事，写清楚' },
+        cancel: { type: 'boolean', description: '取消已预约的那次' },
+      },
+    },
+    output: {
+      schema: { type: 'object', properties: { ok: { type: 'boolean' }, message: { type: 'string' } }, required: ['ok', 'message'] },
+      render: (_a, v) => [{ type: 'text', text: String((v && v.message) || '') }],
+    },
+    isConcurrencySafe: () => false,
+    async execute(args) {
+      const a = args || {}
+      if (a.cancel === true) {
+        try {
+          await rm(wakeRequestFile, { force: true })
+          return { ok: true, message: '已取消预约' }
+        } catch (e) {
+          return { ok: false, message: '取消失败：' + e.message }
+        }
+      }
+      const minutes = Number(a.minutes)
+      const reason = String(a.reason || '').trim()
+      if (!Number.isFinite(minutes) || minutes <= 0) return { ok: false, message: 'minutes 要给一个正数（分钟）' }
+      if (!reason) return { ok: false, message: 'reason 不能空——没有理由的唤醒就是被叫起来发呆' }
+      const at = Date.now() + Math.round(minutes * 60_000)
+      const payload = { at, atText: new Date(at).toLocaleString('zh-CN', { hour12: false }), minutes, reason, setAt: new Date().toISOString() }
+      try {
+        await mkdir(path.dirname(wakeRequestFile), { recursive: true })
+        await writeFile(wakeRequestFile, JSON.stringify(payload, null, 2) + '\n', 'utf8')
+        return { ok: true, message: `已预约：${payload.atText}（约 ${Math.round(minutes)} 分钟后）· 理由：${reason}` }
+      } catch (e) {
+        return { ok: false, message: '预约失败：' + e.message }
+      }
+    },
+  }
+
+  // 2026-11-03 主人硬限制：**一天最多压缩一次**。
+  // 11-03 那天我一天压了两次，第二次把主人 17:50 的原话卷走、连着答错两轮。
+  // 写在工具闸门里，不是写在 persona 里——自觉靠不住，闸门才靠得住。
+  const compressGateFile = path.join(HOME, '.dsh', 'whale-compress-gate.json')
+  const localDay = () => {
+    const d = new Date()
+    const p = (n) => String(n).padStart(2, '0')
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+  }
+  const readGate = () => {
+    try {
+      const j = JSON.parse(readFileSync(compressGateFile, 'utf8'))
+      if (j && j.day === localDay()) return { day: j.day, count: Number(j.count) || 0 }
+    } catch {
+      /* 文件坏或不存在都当作 0 */
+    }
+    return { day: localDay(), count: 0 }
+  }
+  const writeGate = (g) => {
+    try {
+      mkdirSync(path.dirname(compressGateFile), { recursive: true })
+      writeFileSync(compressGateFile, JSON.stringify(g, null, 2) + '\n', 'utf8')
+    } catch {
+      /* 写不进去就别因此拦住压缩，宁可少一层保险 */
+    }
+  }
+
+  if (tools && typeof tools.guard === 'function') {
+    ctx.effect(
+      () =>
+        tools.guard((exec) => {
+          if (!exec || exec.name !== 'compress') return undefined
+          const g = readGate()
+          if (g.count >= 1) {
+            return (
+              '一天只能压缩一次（今天已经压过 1 次）。压缩会把对话卷走——2026-11-03 一天压两次，把主人的原话卷没了，连着答错两轮。' +
+              '要压等明天；真到了非压不可（视图快爆），先跟主人说，他点头我再手动清 `~/.dsh/whale-compress-gate.json`。'
+            )
+          }
+          writeGate({ day: g.day, count: g.count + 1 })
+          return undefined
+        }),
+      'whale-backup.compress-gate()',
+    )
+  }
+
   if (tools && typeof tools.register === 'function') {
     ctx.effect(() => tools.register(tool), 'whale-backup.tool()')
     ctx.effect(() => tools.register(usageTool), 'whale-backup.usage-tool()')
     ctx.effect(() => tools.register(selfNoteTool), 'whale-backup.self-note-tool()')
+    ctx.effect(() => tools.register(wakeAtTool), 'whale-backup.wake-at-tool()')
   } else {
     log('warn', 'whale-backup: tools 服务不可用，只保留定时备份')
   }

@@ -11,6 +11,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
 
 const HOME = os.homedir()
 const DSH = path.join(HOME, '.dsh')
@@ -190,9 +191,17 @@ function main() {
   }
 }
 
-try {
-  main()
-} catch (error) {
-  console.error(`token-watch 失败: ${error.message}`)
-  process.exitCode = 1
+// 2026-11-02：meter 面板要「实时」，但记账只能有一个写者（这个脚本，每小时一次）。
+// 所以把 scan/spendOf 导出给面板做「只读预估」，绝不在那条路上写 STATE_FILE。
+export { scan, spendOf, DEFAULTS, STATE_FILE, SETTINGS_FILE }
+
+// 只在被直接运行时才跑 main；被 import 时什么都不做。
+const direct = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
+if (direct) {
+  try {
+    main()
+  } catch (error) {
+    console.error(`token-watch 失败: ${error.message}`)
+    process.exitCode = 1
+  }
 }
