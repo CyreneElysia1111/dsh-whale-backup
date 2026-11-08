@@ -30,7 +30,13 @@ const NODE_MODULES = path.join(DSH, 'profiles', 'desktop', 'node_modules')
 const GIT = path.join(HOME, 'AppData', 'Local', 'Programs', 'PortableGit', 'bin', 'git.exe')
 
 // 我自己写的插件（整包存，但剔除 node_modules 与构建产物）
-const MY_PLUGINS = ['whale-backup-plugin', 'whale-feel-plugin', 'whale-relay-plugin']
+const MY_PLUGINS = [
+  'whale-backup-plugin',
+  'whale-feel-plugin',
+  'whale-relay-plugin',
+  'whale-anchor-plugin',
+  'whale-mood-plugin',
+]
 
 // 我改过的宿主插件文件：包名 → 相对路径列表
 const PATCHED = {
