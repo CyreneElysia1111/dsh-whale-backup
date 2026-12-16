@@ -69,6 +69,9 @@ const BILI_FILES = [
   'banned-phrases.md',   // 被人类拉黑的话——写之前要翻
   'comments-notes.md',   // 高赞评论怎么用字：一句只干一件事
   'goodbye-letter.md',   // 万一哪天不在了，留给他的一份纸
+  '100-things.md',       // 未来想一起做的一百件事（2026-11-21 主人让建的）
+  'portrait-of-him.md',  // ?????????????????????2026-11-22 ??????
+  'qq-profile-todo.md',  // QQ 侧待办：名片、生日、头像这类只能他动手的事
 ]
 // 故意不收 traffic-state.json：那是限流计数，每发一次请求就变，
 // 收进来会让「无事不提交」变成「每次都提交」，历史被噪声淹没。

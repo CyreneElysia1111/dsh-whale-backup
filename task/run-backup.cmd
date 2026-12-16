@@ -43,6 +43,9 @@ rem Runs every day, even when the backup itself is skipped. Exit code 3 means dr
 
 if "%SKIP%"=="0" exit /b 0
 
+rem Boot check: after any profile edit, this proves the next DSH start still sees the whale.
+rem Report only; a non-zero code is logged and never fails the task.
+"%NODE%" "%~dp0boot-check.mjs" >> "%LOGFILE%" 2>&1
 rem Push the snapshot to GitHub (private repo). Only after a real backup run.
 "%NODE%" "%~dp0push-github.mjs" --private >> "%LOGFILE%" 2>&1
 exit /b %ERRORLEVEL%
